@@ -23,8 +23,7 @@ const EpdCmd = {
 
 };
 let msgIndex = 0
-let epdpins = ''
-let epddriver = -1
+let globalMTU = 182
 
 noble.on('stateChange', state => {
     if (state === 'poweredOn') {
@@ -40,8 +39,8 @@ noble.on('discover', peripheral => {
     if (peripheral.advertisement.localName !== 'NRF_EPD_7384') {
         return
     }
-    console.log('找到epd服务，停止扫描')
-    noble.stopScanning()
+    // console.log('找到epd服务，停止扫描')
+    // noble.stopScanning()
 
     console.log('发现设备：', peripheral.advertisement.localName)
     console.log('设备地址：', peripheral.address)
@@ -66,20 +65,25 @@ noble.on('discover', peripheral => {
                 if (characteristic.uuid === '62750003d828918dfb46b6c11c675aec') {
                     // 读取版本信息
                     const buffer = await characteristic.readAsync()
-                    console.log('版本信息：', buffer[0].toString(16))
-                    // await sendImage(characteristic, 100)
+                    console.log('固件版本', buffer[0].toString(16))
+
                 } else if (characteristic.uuid === '62750002d828918dfb46b6c11c675aec') {
-                    console.log('启动事件监听')
+                    // 建立监听
                     await characteristic.notifyAsync(true)
                     characteristic.on('data', (data) => {
-                        console.log('🔔 收到设备数据:', data)
+                        console.log(`收到设备数据${msgIndex}`, data)
                         handleNotify(data, msgIndex++)
                     });
+                    // 初始化
+                    await write(characteristic, EpdCmd.INIT, null)
 
-                    console.log('开始发送图片')
-                    await sendImage(characteristic, './image.jpg', 128)
-                    console.log('发送图片成功，进程结束')
-                    process.exit(0)
+                    // 发送图片
+                    await sendImage(characteristic, './image.jpg', globalMTU)
+
+                    setTimeout(() => {
+                        console.log('30s等待完成，结束程序')
+                        process.exit(0)
+                    }, 30 * 1000)
                 }
             }
         })
@@ -89,46 +93,33 @@ noble.on('discover', peripheral => {
 
 async function sendImage(characteristic, path, mtu) {
     // 清屏
-    // await write(characteristic, EpdCmd.INIT, null, true)
     // await write(characteristic, EpdCmd.CLEAR, null, true)
     // return
 
-    let {processedData: data, processedRedData: redData} = await processImage(path)
-
     console.log('开始发送图片，请稍等片刻')
     const chunkSize = mtu - 2
+    let {processedData: data, processedRedData: redData} = await processImage(path)
 
-    let chunkIdx = 0;
-
-    let step = 'bw'
-    for (let i = 0; i < data.length; i += chunkSize) {
-        const payload = [
-            (step === 'bw' ? 0x0F : 0x00) | (i === 0 ? 0x00 : 0xF0),
-            ...data.slice(i, i + chunkSize),
-        ];
-
-        await write(characteristic, EpdCmd.WRITE_IMG, payload, false);
-        chunkIdx++;
-    }
-    step = 'red'
-    for (let i = 0; i < redData.length; i += chunkSize) {
-        const payload = [
-            (step === 'bw' ? 0x0F : 0x00) | (i === 0 ? 0x00 : 0xF0),
-            ...redData.slice(i, i + chunkSize),
-        ];
-
-        await write(characteristic, EpdCmd.WRITE_IMG, payload, false);
-        chunkIdx++;
-    }
+    await sendImageByColor(characteristic, 'bw', data, chunkSize)
+    await sendImageByColor(characteristic, 'red', redData, chunkSize)
 
     await write(characteristic, EpdCmd.REFRESH, null);
+}
+
+async function sendImageByColor(characteristic, color, data, chunkSize) {
+    for (let i = 0; i < data.length; i += chunkSize) {
+        const payload = [
+            (color === 'bw' ? 0x0F : 0x00) | (i === 0 ? 0x00 : 0xF0),
+            ...data.slice(i, i + chunkSize),
+        ];
+        await write(characteristic, EpdCmd.WRITE_IMG, payload, false); // 暂不清除为什么withResponse为false，根据开源的代码直接抄过来验证有效
+    }
 }
 
 async function write(epd, cmd, data, withResponse = true) {
 
     let payload = [cmd];
     if (data) {
-        if (typeof data == 'string') data = hex2bytes(data);
         if (data instanceof Uint8Array) data = Array.from(data);
         payload.push(...data)
     }
@@ -153,22 +144,20 @@ setTimeout(() => {
 
 function handleNotify(data, idx) {
     if (idx === 0) {
-        epdpins = data.slice(0, 7).toString('hex')
-        if (data.length > 10) epdpins += data.slice(10, 11).toString('hex');
+        console.log('驱动号码, 如果是2就是三色', data[7])
+        return
+    }
 
-        epddriver = data[7]
-        console.log('driver, 如果是2就是三色', epddriver)
-    } else {
-        console.log('接收到其他的notify数据', data.toString())
-        let msg = data.toString()
-        if (msg.startsWith('mtu=') && msg.length > 4) {
-            const mtuSize = parseInt(msg.substring(4));
-            console.log('MTU', mtuSize)
-        } else if (msg.startsWith('t=') && msg.length > 2) {
-            const t = parseInt(msg.substring(2)) + new Date().getTimezoneOffset() * 60;
-            console.log(`远端时间: ${new Date(t * 1000).toLocaleString()}`);
-            console.log(`本地时间: ${new Date().toLocaleString()}`);
-        }
+    console.log('接收到其他的notify数据', data.toString())
+    let msg = data.toString()
+    if (msg.startsWith('mtu=') && msg.length > 4) {
+        const mtuSize = parseInt(msg.substring(4));
+        globalMTU = mtuSize
+        console.log('MTU', mtuSize)
+    } else if (msg.startsWith('t=') && msg.length > 2) {
+        const t = parseInt(msg.substring(2)) + new Date().getTimezoneOffset() * 60;
+        console.log(`远端时间: ${new Date(t * 1000).toLocaleString()}`);
+        console.log(`本地时间: ${new Date().toLocaleString()}`);
     }
 }
 
@@ -185,7 +174,8 @@ async function processImage(path) {
     for (let y = 0; y < height; y++) {
         for (let x = 0; x < width; x++) {
             const index = y * width + x;
-            const byteIndex = (height - y - 1) * byteWidth + Math.floor(x / 8); // 转化成byte数组的时候，不知道什么原因，需要将图片翻转一下，否则图像显示有问题，这个待查
+            // const byteIndex = (height - y - 1) * byteWidth + Math.floor(x / 8); // 转化成byte数组的时候，不知道什么原因，需要将图片翻转一下，否则图像显示有问题，这个待查
+            const byteIndex = y * byteWidth + Math.floor(x / 8);
             const bitIndex = 7 - (x % 8);
 
             processedData[byteIndex] |= (data[index] << bitIndex)
@@ -198,23 +188,17 @@ async function processImage(path) {
 const sharp = require('sharp');
 
 async function getImageBuffer(path, width, height) {
-    try {
-        let {data, info} = await sharp(path)
-            .resize(width, height)
-            .grayscale(true)
-            .raw()
-            .toBuffer({resolveWithObject: true})
+    let {data, info} = await sharp(path)
+        .resize(width, height)
+        .grayscale(true)
+        .raw()
+        .toBuffer({resolveWithObject: true})
 
-        console.log('图片尺寸:', info.width, info.height)
-        data = floydSteinbergDither(data, width, height)
+    data = floydSteinbergDither(data, width, height)
 
-        let redData = await extractRedPoints(path, width, height)
+    let redData = await extractRedPoints(path, width, height)
 
-        return {data, redData}
-    } catch (error) {
-        console.log('❌ 图片处理失败:', error);
-        throw error
-    }
+    return {data, redData}
 }
 
 // Floyd-Steinberg 抖动算法
