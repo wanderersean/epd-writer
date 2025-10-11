@@ -96,13 +96,17 @@ async function sendImage(characteristic, path, mtu) {
     // await write(characteristic, EpdCmd.CLEAR, null, true)
     // return
 
-    console.log('开始发送图片，请稍等片刻')
+    console.log('开始发送图片')
     const chunkSize = mtu - 2
     let {processedData: data, processedRedData: redData} = await processImage(path)
 
+    console.log('发送图片黑白部分', data.length)
     await sendImageByColor(characteristic, 'bw', data, chunkSize)
+
+    console.log('发送图片红色部分', data.length)
     await sendImageByColor(characteristic, 'red', redData, chunkSize)
 
+    console.log('刷新屏幕')
     await write(characteristic, EpdCmd.REFRESH, null);
 }
 
@@ -135,12 +139,6 @@ async function write(epd, cmd, data, withResponse = true) {
     }
     return true;
 }
-
-setTimeout(() => {
-    noble.stopScanning()
-    console.log('停止扫描')
-    process.exit(0)
-}, 60 * 1000)
 
 function handleNotify(data, idx) {
     if (idx === 0) {
