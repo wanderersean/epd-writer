@@ -39,8 +39,9 @@ noble.on('discover', peripheral => {
     if (peripheral.advertisement.localName !== 'NRF_EPD_7384') {
         return
     }
-    // console.log('找到epd服务，停止扫描')
-    // noble.stopScanning()
+
+    console.log('找到epd服务，停止扫描')
+    noble.stopScanning()
 
     console.log('发现设备：', peripheral.advertisement.localName)
     console.log('设备地址：', peripheral.address)
@@ -54,6 +55,12 @@ noble.on('discover', peripheral => {
             console.log('连接失败：', err)
             process.exit(1)
         }
+
+        // 连接成功后，立即监听 disconnect 事件
+        peripheral.on('disconnect', () => {
+            handleDisconnect(peripheral);
+        });
+
         peripheral.discoverSomeServicesAndCharacteristics(['62750001d828918dfb46b6c11c675aec'], ['62750003d828918dfb46b6c11c675aec', '62750002d828918dfb46b6c11c675aec'], async (err, services, characteristics) => {
             if (err) {
                 console.log('获取服务失败：', err)
@@ -78,7 +85,12 @@ noble.on('discover', peripheral => {
                     await write(characteristic, EpdCmd.INIT, null)
 
                     // 发送图片
-                    await sendImage(characteristic, './image.jpg', globalMTU)
+                    if (process.argv.length < 3) {
+                        console.log('请指定图片路径')
+                        process.exit(1)
+                    }
+                    let fileName = process.argv[2]
+                    await sendImage(characteristic, fileName, globalMTU)
 
                     setTimeout(() => {
                         console.log('30s等待完成，结束程序')
@@ -90,6 +102,11 @@ noble.on('discover', peripheral => {
     })
 
 })
+
+function handleDisconnect() {
+    console.log('设备已断开连接，退出')
+    process.exit(1)
+}
 
 async function sendImage(characteristic, path, mtu) {
     // 清屏
@@ -189,6 +206,7 @@ async function getImageBuffer(path, width, height) {
     let {data, info} = await sharp(path)
         .resize(width, height)
         .grayscale(true)
+        .rotate(180)
         .raw()
         .toBuffer({resolveWithObject: true})
 
@@ -236,6 +254,7 @@ async function extractRedPoints(inputPath, width, height) {
     // 1. 读取图像原始像素
     const {data, info} = await sharp(inputPath)
         .resize(width, height)
+        .rotate(180)
         .raw()
         .toBuffer({resolveWithObject: true});
 
